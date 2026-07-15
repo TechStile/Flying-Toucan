@@ -1,0 +1,432 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Tucano Voador</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Baloo+2:wght@500;700;800&family=Nunito:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --sky-top:#1B1035;
+    --sky-mid:#5B2A5E;
+    --sky-horizon:#FF6F59;
+    --bamboo:#3E7C59;
+    --bamboo-light:#6FAE7E;
+    --bamboo-dark:#28553B;
+    --cream:#F4EFE6;
+    --gold:#FFD166;
+    --ink:#1B1035;
+  }
+  *{box-sizing:border-box;}
+  html,body{
+    margin:0;padding:0;height:100%;overflow:hidden;
+    background:var(--ink);
+    font-family:'Nunito',sans-serif;
+    -webkit-tap-highlight-color: transparent;
+    touch-action:manipulation;
+    user-select:none;
+  }
+  #wrap{
+    width:100vw;height:100vh;
+    display:flex;align-items:center;justify-content:center;
+    position:relative;
+  }
+  canvas{
+    background:linear-gradient(to bottom, var(--sky-top) 0%, var(--sky-mid) 55%, var(--sky-horizon) 100%);
+    display:block;
+    box-shadow:0 0 60px rgba(0,0,0,0.6);
+  }
+  #hud{
+    position:absolute;top:0;left:0;right:0;
+    display:flex;justify-content:center;
+    padding-top:22px;
+    pointer-events:none;
+  }
+  #score{
+    font-family:'Baloo 2',sans-serif;
+    font-weight:800;
+    font-size:clamp(32px, 8vw, 48px);
+    color:var(--cream);
+    text-shadow:0 3px 0 rgba(0,0,0,0.35);
+    letter-spacing:1px;
+  }
+  #overlay{
+    position:absolute;inset:0;
+    display:flex;flex-direction:column;align-items:center;justify-content:center;
+    text-align:center;
+    color:var(--cream);
+    background:radial-gradient(ellipse at center, rgba(27,16,53,0.55), rgba(27,16,53,0.85));
+    padding:24px;
+  }
+  #overlay h1{
+    font-family:'Baloo 2',sans-serif;
+    font-size:clamp(28px, 7vw, 44px);
+    margin:0 0 6px 0;
+    color:var(--gold);
+    text-shadow:0 3px 0 rgba(0,0,0,0.35);
+  }
+  #overlay p{
+    margin:4px 0;
+    font-size:clamp(14px, 4vw, 18px);
+    opacity:0.9;
+  }
+  #startBtn{
+    margin-top:20px;
+    font-family:'Baloo 2',sans-serif;
+    font-weight:700;
+    font-size:clamp(18px, 5vw, 22px);
+    color:var(--ink);
+    background:var(--gold);
+    border:none;
+    border-radius:999px;
+    padding:14px 38px;
+    box-shadow:0 6px 0 #C99A3F;
+    cursor:pointer;
+    transition:transform .08s ease;
+  }
+  #startBtn:active{
+    transform:translateY(4px);
+    box-shadow:0 2px 0 #C99A3F;
+  }
+  #hint{
+    position:absolute;bottom:18px;left:0;right:0;
+    text-align:center;
+    color:var(--cream);
+    opacity:0.55;
+    font-size:12px;
+    letter-spacing:0.5px;
+    pointer-events:none;
+  }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game"></canvas>
+  <div id="hud"><div id="score">0</div></div>
+  <div id="overlay">
+    <h1 id="overlayTitle">Tucano Voador</h1>
+    <p id="overlayMsg">Toque, clique ou aperte espaço para voar entre os bambus.</p>
+    <p id="bestMsg"></p>
+    <button id="startBtn">Jogar</button>
+  </div>
+  <div id="hint">toque / clique / espaço = bater as asas</div>
+</div>
+
+<script>
+(function(){
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+
+  // Logical game resolution (design coordinates)
+  const LW = 400, LH = 640;
+  canvas.width = LW;
+  canvas.height = LH;
+
+  function resize(){
+    const scale = Math.min(window.innerWidth / LW, window.innerHeight / LH);
+    canvas.style.width = (LW*scale) + 'px';
+    canvas.style.height = (LH*scale) + 'px';
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  const overlay = document.getElementById('overlay');
+  const overlayTitle = document.getElementById('overlayTitle');
+  const overlayMsg = document.getElementById('overlayMsg');
+  const bestMsg = document.getElementById('bestMsg');
+  const startBtn = document.getElementById('startBtn');
+  const scoreEl = document.getElementById('score');
+
+  const GRAVITY = 1500;      // px/s^2 (logical units)
+  const FLAP_V = -430;       // px/s
+  const PIPE_GAP = 165;
+  const PIPE_W = 62;
+  const PIPE_SPEED = 155;    // px/s
+  const PIPE_INTERVAL = 1.35; // seconds between pipes
+  const GROUND_H = 90;
+
+  let bird, pipes, score, best, state, timeSincePipe, elapsedTotal;
+
+  function loadBest(){
+    try{ return parseInt(localStorage.getItem('tucano_best')||'0',10) || 0; }
+    catch(e){ return 0; }
+  }
+  function saveBest(v){
+    try{ localStorage.setItem('tucano_best', v); }catch(e){}
+  }
+  best = loadBest();
+
+  function reset(){
+    bird = { x: LW*0.28, y: LH*0.42, vy: 0, r: 16, rot:0 };
+    pipes = [];
+    score = 0;
+    timeSincePipe = PIPE_INTERVAL - 0.5;
+    elapsedTotal = 0;
+    scoreEl.textContent = '0';
+  }
+  reset();
+  state = 'ready'; // ready | playing | dead
+
+  function flap(){
+    if(state === 'ready'){
+      state = 'playing';
+      overlay.style.display = 'none';
+      bird.vy = FLAP_V;
+    } else if(state === 'playing'){
+      bird.vy = FLAP_V;
+    } else if(state === 'dead'){
+      // ignore, must press button to restart
+    }
+  }
+
+  function spawnPipe(){
+    const margin = 60;
+    const centerY = margin + Math.random()*(LH - GROUND_H - margin*2 - PIPE_GAP) + PIPE_GAP/2;
+    pipes.push({ x: LW + PIPE_W, gapY: centerY, passed:false });
+  }
+
+  function endGame(){
+    state = 'dead';
+    if(score > best){
+      best = score;
+      saveBest(best);
+    }
+    overlayTitle.textContent = 'Você bateu!';
+    overlayMsg.textContent = 'Pontuação: ' + score;
+    bestMsg.textContent = 'Recorde: ' + best;
+    startBtn.textContent = 'Jogar de novo';
+    overlay.style.display = 'flex';
+  }
+
+  function update(dt){
+    if(state !== 'playing') return;
+    elapsedTotal += dt;
+
+    bird.vy += GRAVITY*dt;
+    bird.y += bird.vy*dt;
+    bird.rot = Math.max(-0.5, Math.min(1.2, bird.vy/500));
+
+    timeSincePipe += dt;
+    if(timeSincePipe >= PIPE_INTERVAL){
+      timeSincePipe = 0;
+      spawnPipe();
+    }
+
+    for(let i=pipes.length-1;i>=0;i--){
+      const p = pipes[i];
+      p.x -= PIPE_SPEED*dt;
+
+      if(!p.passed && p.x + PIPE_W/2 < bird.x){
+        p.passed = true;
+        score++;
+        scoreEl.textContent = score;
+      }
+      if(p.x < -PIPE_W){
+        pipes.splice(i,1);
+      }
+    }
+
+    // collisions
+    const groundY = LH - GROUND_H;
+    if(bird.y + bird.r >= groundY){
+      bird.y = groundY - bird.r;
+      endGame();
+      return;
+    }
+    if(bird.y - bird.r <= 0){
+      bird.y = bird.r;
+      bird.vy = 0;
+    }
+
+    for(const p of pipes){
+      const withinX = bird.x + bird.r > p.x - PIPE_W/2 && bird.x - bird.r < p.x + PIPE_W/2;
+      if(withinX){
+        const topEdge = p.gapY - PIPE_GAP/2;
+        const botEdge = p.gapY + PIPE_GAP/2;
+        if(bird.y - bird.r < topEdge || bird.y + bird.r > botEdge){
+          endGame();
+          return;
+        }
+      }
+    }
+  }
+
+  function drawBackgroundClouds(){
+    ctx.save();
+    ctx.globalAlpha = 0.18;
+    ctx.fillStyle = '#F4EFE6';
+    const t = elapsedTotal*10;
+    for(let i=0;i<4;i++){
+      const cx = ((i*160 - t*0.4) % (LW+200)) - 100;
+      const cy = 70 + i*90;
+      ctx.beginPath();
+      ctx.ellipse(cx, cy, 55, 20, 0, 0, Math.PI*2);
+      ctx.ellipse(cx+35, cy+6, 40, 16, 0, 0, Math.PI*2);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawSun(){
+    ctx.save();
+    ctx.fillStyle = 'rgba(255,209,102,0.85)';
+    ctx.beginPath();
+    ctx.arc(LW-70, 110, 46, 0, Math.PI*2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawPipe(p){
+    const topEdge = p.gapY - PIPE_GAP/2;
+    const botEdge = p.gapY + PIPE_GAP/2;
+    const x = p.x - PIPE_W/2;
+
+    // top bamboo stalk
+    drawBambooStalk(x, 0, PIPE_W, topEdge);
+    // bottom bamboo stalk
+    drawBambooStalk(x, botEdge, PIPE_W, LH - GROUND_H - botEdge);
+  }
+
+  function drawBambooStalk(x, y, w, h){
+    if(h <= 0) return;
+    const grad = ctx.createLinearGradient(x,0,x+w,0);
+    grad.addColorStop(0, '#28553B');
+    grad.addColorStop(0.5, '#3E7C59');
+    grad.addColorStop(1, '#28553B');
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, y, w, h);
+
+    // node rings
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';
+    const ringSpacing = 46;
+    let ny = y + (h % ringSpacing);
+    for(; ny < y+h; ny += ringSpacing){
+      ctx.fillRect(x, ny, w, 6);
+    }
+    // highlight strip
+    ctx.fillStyle = 'rgba(255,255,255,0.12)';
+    ctx.fillRect(x+w*0.15, y, w*0.14, h);
+
+    // lip at gap end
+    ctx.fillStyle = '#6FAE7E';
+    if(y === 0){
+      ctx.fillRect(x-6, h-14, w+12, 14);
+    } else {
+      ctx.fillRect(x-6, y, w+12, 14);
+    }
+  }
+
+  function drawGround(){
+    const y = LH - GROUND_H;
+    const grad = ctx.createLinearGradient(0,y,0,LH);
+    grad.addColorStop(0, '#8A5A3B');
+    grad.addColorStop(1, '#5E3A24');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, y, LW, GROUND_H);
+
+    ctx.fillStyle = 'rgba(0,0,0,0.15)';
+    const stripeW = 30;
+    const offset = (elapsedTotal * PIPE_SPEED) % stripeW;
+    for(let sx = -offset; sx < LW; sx += stripeW){
+      ctx.fillRect(sx, y, stripeW/2, GROUND_H);
+    }
+    ctx.fillStyle = '#3E7C59';
+    ctx.fillRect(0, y, LW, 6);
+  }
+
+  function drawBird(){
+    ctx.save();
+    ctx.translate(bird.x, bird.y);
+    ctx.rotate(bird.rot*0.6);
+
+    // body
+    ctx.fillStyle = '#1B1B1B';
+    ctx.beginPath();
+    ctx.ellipse(0,0,17,14,0,0,Math.PI*2);
+    ctx.fill();
+
+    // white belly
+    ctx.fillStyle = '#F4EFE6';
+    ctx.beginPath();
+    ctx.ellipse(-3,4,10,8,0,0,Math.PI*2);
+    ctx.fill();
+
+    // wing
+    const wingFlap = Math.sin(elapsedTotal*14) * 6;
+    ctx.fillStyle = '#F4EFE6';
+    ctx.beginPath();
+    ctx.ellipse(-2, 2+wingFlap*0.3, 8, 5, -0.4, 0, Math.PI*2);
+    ctx.fill();
+
+    // eye
+    ctx.fillStyle = '#F4EFE6';
+    ctx.beginPath();
+    ctx.arc(9,-5,5,0,Math.PI*2);
+    ctx.fill();
+    ctx.fillStyle = '#1B1035';
+    ctx.beginPath();
+    ctx.arc(10.5,-5,2.3,0,Math.PI*2);
+    ctx.fill();
+
+    // beak (toucan style - big, gold/orange)
+    ctx.fillStyle = '#FFD166';
+    ctx.beginPath();
+    ctx.moveTo(14,-2);
+    ctx.quadraticCurveTo(34,-6,32,2);
+    ctx.quadraticCurveTo(30,8,14,6);
+    ctx.closePath();
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0,0,0,0.2)';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+
+    ctx.restore();
+  }
+
+  function draw(){
+    ctx.clearRect(0,0,LW,LH);
+    drawSun();
+    drawBackgroundClouds();
+    for(const p of pipes) drawPipe(p);
+    drawGround();
+    drawBird();
+  }
+
+  let lastTime = null;
+  function loop(ts){
+    if(lastTime === null) lastTime = ts;
+    let dt = (ts - lastTime)/1000;
+    lastTime = ts;
+    if(dt > 0.05) dt = 0.05; // clamp for tab-out
+    update(dt);
+    draw();
+    requestAnimationFrame(loop);
+  }
+  requestAnimationFrame(loop);
+
+  // Input
+  function handleInput(e){
+    if(e.type === 'keydown' && e.code !== 'Space') return;
+    e.preventDefault();
+    flap();
+  }
+  window.addEventListener('keydown', handleInput, {passive:false});
+  canvas.addEventListener('pointerdown', function(e){ e.preventDefault(); flap(); }, {passive:false});
+
+  startBtn.addEventListener('click', function(e){
+    e.stopPropagation();
+    reset();
+    state = 'ready';
+    overlayTitle.textContent = 'Tucano Voador';
+    overlayMsg.textContent = 'Toque, clique ou aperte espaço para voar entre os bambus.';
+    bestMsg.textContent = 'Recorde: ' + best;
+    startBtn.textContent = 'Jogar';
+    overlay.style.display = 'flex';
+  });
+
+  bestMsg.textContent = 'Recorde: ' + best;
+})();
+</script>
+</body>
+</html>
